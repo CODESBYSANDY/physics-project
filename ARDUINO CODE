@@ -1,0 +1,226 @@
+#include <Servo.h>
+#include <SoftwareSerial.h>
+
+SoftwareSerial BT(11, 12);
+Servo myServo;
+
+// Pins
+int trig = 9;
+int echo = 8;
+int hallPin = A0;
+
+int IN1 = 2;
+int IN2 = 3;
+int IN3 = 4;
+int IN4 = 7;
+
+int ENA = 5;
+int ENB = 6;
+
+// Speed
+int speedRight = 90;
+int speedLeft  = 95;
+
+// Base value
+int base = 890;
+
+// Mode
+bool autoMode = true;
+
+// 🔥 AUTO SWITCH VARIABLES (ADDED)
+unsigned long lastCommandTime = 0;
+int manualTimeout = 5000; // 5 seconds
+
+// ---------------- SETUP ----------------
+void setup() {
+  Serial.begin(9600);
+  BT.begin(9600);
+
+  pinMode(trig, OUTPUT);
+  pinMode(echo, INPUT);
+
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
+
+  myServo.attach(10);
+  myServo.write(90);
+
+  delay(1000);
+}
+
+// ---------------- DISTANCE ----------------
+int getDistance() {
+  digitalWrite(trig, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trig, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trig, LOW);
+
+  long duration = pulseIn(echo, HIGH);
+  return duration * 0.034 / 2;
+}
+
+// ---------------- MOTOR ----------------
+void setSpeed() {
+  analogWrite(ENA, speedRight);
+  analogWrite(ENB, speedLeft);
+}
+
+void forwardStep() {
+  setSpeed();
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+}
+
+void stopMotor() {
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+}
+
+void reverseStep() {
+  setSpeed();
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, HIGH);
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+}
+
+void turnLeftSlow() {
+  analogWrite(ENA, 80);
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+}
+
+void turnRightSlow() {
+  analogWrite(ENB, 80);
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, HIGH);
+}
+
+// ---------------- SCAN ----------------
+int scanLeft() {
+  myServo.write(150);
+  delay(400);
+  return getDistance();
+}
+
+int scanRight() {
+  myServo.write(30);
+  delay(400);
+  return getDistance();
+}
+
+// ---------------- BLUETOOTH CONTROL ----------------
+void handleBluetooth() {
+
+  if (BT.available()) {
+    char cmd = BT.read();
+
+    // 🔥 record time
+    lastCommandTime = millis();
+
+    // 🔥 switch to manual on any command
+    autoMode = false;
+
+    if (cmd == 'A') autoMode = true;
+    if (cmd == 'M') autoMode = false;
+
+    if (!autoMode) {
+      if (cmd == 'F') forwardStep();
+      if (cmd == 'B') reverseStep();
+      if (cmd == 'L') turnLeftSlow();
+      if (cmd == 'R') turnRightSlow();
+      if (cmd == 'S') stopMotor();
+
+      // Speed control (0–9)
+      if (cmd >= '0' && cmd <= '9') {
+        int val = (cmd - '0') * 25;
+        speedRight = val;
+        speedLeft  = val + 5;
+      }
+    }
+  }
+
+  // 🔥 AUTO SWITCH BACK AFTER TIMEOUT
+  if (!autoMode && millis() - lastCommandTime > manualTimeout) {
+    autoMode = true;
+  }
+}
+
+// ---------------- LOOP ----------------
+void loop() {
+
+  handleBluetooth();
+
+  // AUTO MODE
+  if (autoMode) {
+
+    forwardStep();
+    delay(400);
+
+    stopMotor();
+    delay(1000);
+
+    int dist = getDistance();
+
+    if (dist < 15) {
+
+      stopMotor();
+      delay(300);
+
+      reverseStep();
+      delay(400);
+
+      int leftDist = scanLeft();
+      int rightDist = scanRight();
+
+      myServo.write(90);
+
+      if (leftDist > rightDist) {
+        turnLeftSlow();
+      } else {
+        turnRightSlow();
+      }
+    }
+
+    // SENSOR DATA
+    int hallRaw = analogRead(hallPin);
+    int field_base = base - hallRaw;
+    int field_inv  = 1023 - hallRaw;
+
+    // SERIAL
+    Serial.print("DIST:");
+    Serial.print(dist);
+    Serial.print(" RAW:");
+    Serial.print(hallRaw);
+    Serial.print(" BASE:");
+    Serial.print(field_base);
+    Serial.print(" INV:");
+    Serial.println(field_inv);
+
+    // BLUETOOTH SEND
+    BT.print("DIST:");
+    BT.print(dist);
+    BT.print(" RAW:");
+    BT.print(hallRaw);
+    BT.print(" BASE:");
+    BT.print(field_base);
+    BT.print(" INV:");
+    BT.println(field_inv);
+
+    delay(200);
+  }
+}
